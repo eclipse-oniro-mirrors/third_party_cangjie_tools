@@ -92,19 +92,7 @@ public func doBuild(tomlInfo: TomlInfo, buildConfig: BuildConfig, isScriptDep!: 
         return false
     }
 
-    if (!isScriptDep) {
-        if (!runScript(buildConfig.scriptConfig, Post, "build")) {
-            return false
-        }
-
-        if (buildConfig.globalConfig.isInstall) {
-            if (!runScript(buildConfig.scriptConfig, Post, "install")) {
-                return false
-            }
-        }
-    }
-
-    return true
+    return isScriptDep || runScript(buildConfig.scriptConfig, Post, "build")
 }
 
 // Check top-level build-related configuration
@@ -207,11 +195,9 @@ func hasRealOption(cmdOption: HashSet<String>, resolves: ArrayList<ResolveItem>)
     return true
 }
 
-// Resolve dependencies and generate .cjpm-history file.
-func generateResolveData(buildConfig: BuildConfig, tomlInfo: TomlInfo, isScriptDep: Bool,
-    rootTomlDocument!: ?ModuleTomlDocument = None): Option<ModuleResolve> {
+func prepareBuildTargetDir(buildConfig: BuildConfig, tomlInfo: TomlInfo): Bool {
     if (!replaceEnvforTargetDir(tomlInfo, Path(buildConfig.globalConfig.rootPath).join(CONFIG_FILE_NAME).toString())) {
-        return Option<ModuleResolve>.None
+        return false
     }
     var configFileDir: String
     if (tomlInfo.isPkgConfig) {
@@ -223,12 +209,20 @@ func generateResolveData(buildConfig: BuildConfig, tomlInfo: TomlInfo, isScriptD
 
     buildConfig.globalConfig.targetDir = getOriginTargetDirectory(buildConfig.globalConfig.targetDir,
         buildConfig.globalConfig.rootPath, buildConfig.targetDir, configFileDir, true) ??
-        return Option<ModuleResolve>.None
+        return false
     buildConfig.globalConfig.originDir = buildConfig.globalConfig.targetDir
     buildConfig.originTargetPath = buildConfig.globalConfig.targetDir
+    return true
+}
 
+// Resolve dependencies and generate .cjpm-history file.
+func generateResolveData(buildConfig: BuildConfig, tomlInfo: TomlInfo, isScriptDep: Bool,
+    rootTomlDocument!: ?ModuleTomlDocument = None): Option<ModuleResolve> {
+    if (!prepareBuildTargetDir(buildConfig, tomlInfo)) {
+        return Option<ModuleResolve>.None
+    }
     if (!replaceEnvforScriptDir(tomlInfo, Path(buildConfig.globalConfig.rootPath))) {
-            return Option<ModuleResolve>.None
+        return Option<ModuleResolve>.None
     }
 
     if (!buildConfig.globalConfig.isSkipScript && !isScriptDep) {
@@ -251,7 +245,8 @@ func generateResolveData(buildConfig: BuildConfig, tomlInfo: TomlInfo, isScriptD
     }
 
     if (!checkForWorkspace(buildConfig.globalConfig.rootPath, tomlInfo, buildConfig.memberModule,
-        isDebug: buildConfig.isDebug, isTest: buildConfig.globalConfig.isTest, checkWorkspaceDir: !isScriptDep)) {
+        options: WorkspaceCheckOptions(isDebug: buildConfig.isDebug, isTest: buildConfig.globalConfig.isTest,
+            checkWorkspaceDir: !isScriptDep))) {
         return Option<ModuleResolve>.None
     }
     if (buildConfig.isInstall && !COMMON_INFO.inWorkspace && tomlInfo.pkg.outputType != Exe) {

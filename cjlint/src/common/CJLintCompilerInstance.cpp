@@ -7,6 +7,8 @@
 // The Cangjie API is in Beta. For details on its capabilities and limitations, please refer to the README file.
 
 #include "CJLintCompilerInstance.h"
+#include <cerrno>
+#include <cstring>
 #include <vector>
 #ifdef _WIN32
 #include <windows.h>
@@ -22,7 +24,6 @@ using namespace AST;
 
 namespace {
 constexpr int PROCESS_LAUNCH_FAILED = -1;
-constexpr int NO_PIPELINE_ERROR = 0;
 [[maybe_unused]] constexpr int CMD_ESCAPE_FACTOR = 2;
 [[maybe_unused]] constexpr int ESCAPE_QUOTE_EXTRA = 1;
 #ifndef _WIN32
@@ -214,17 +215,18 @@ bool CJLintCompilerInstance::PerformImportPackage()
             ++it;
             continue;
         }
-        int res = 0;
+        int res = PROCESS_LAUNCH_FAILED;
 #ifdef _WIN32
         if (!FileUtil::FileExist(output.c_str()) || remove(output.c_str()) == 0) {
-#endif
-            res = NO_PIPELINE_ERROR;
-#ifdef _WIN32
             res = RunCjcCompileMacroWindows(invocation.globalOptions.executablePath, package);
 #else
             res = RunCjcCompileMacroLinux(invocation.globalOptions.executablePath, package);
 #endif
 #ifdef _WIN32
+        } else {
+            const int removeError = errno;
+            Errorln("Cannot remove old macro library ", output, ": ", std::strerror(removeError),
+                ". Results may be incomplete.");
         }
 #endif
         if (res != 0) {
