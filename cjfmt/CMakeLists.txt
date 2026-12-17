@@ -13,7 +13,7 @@ if (MSVC AND ${CMAKE_VERSION} VERSION_GREATER "3.15")
     cmake_policy(SET CMP0091 NEW)
 endif ()
 
-set(CJFMT_VERSION_STR "1.3.0-alpha.13")
+set(CJFMT_VERSION_STR "1.3.0-alpha.14")
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
@@ -87,11 +87,16 @@ if (NOT CMAKE_BUILD_TYPE MATCHES Debug)
 endif ()
 
 add_compile_options(${CXX_SYSTEM_INCLUDE_CONFIGURATION_FLAG})
+option(CJFMT_ENABLE_WERROR "Enable -Wall -Wextra warnings" ON)
 if (NOT MSVC)
+    if (CJFMT_ENABLE_WERROR)
+        add_compile_options(
+                $<$<CONFIG:Release>:-Wall>
+                $<$<CONFIG:Release>:-Wextra>
+        )
+    endif ()
     add_compile_options(
             $<$<CONFIG:Release>:-fno-common>
-            $<$<CONFIG:Release>:-Wall>
-            $<$<CONFIG:Release>:-Wextra>
             $<$<CONFIG:Release>:-Wfloat-equal>
     )
 endif ()

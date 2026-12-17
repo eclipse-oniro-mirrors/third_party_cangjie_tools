@@ -157,9 +157,12 @@ func installProject(installConfig: InstallConfig): Bool {
     installConfig.globalConfig.ldPath = buildConfig.globalConfig.ldPath
     installConfig.globalConfig.originDir = buildConfig.globalConfig.originDir
 
-    let flag = installBinary(installConfig)
-    saveInstallList(installConfig.root)
-    return flag
+    let installed = installBinary(installConfig)
+    let saved = saveInstallList(installConfig.root)
+    if (!installed || !saved) {
+        return false
+    }
+    return buildConfig.globalConfig.isSkipScript || runScript(buildConfig.scriptConfig, Post, "install")
 }
 
 func isSkipBuild(installConfig: InstallConfig): Bool {
@@ -169,7 +172,7 @@ func isSkipBuild(installConfig: InstallConfig): Bool {
         COMMON_INFO.moduleVersionMap.add(tomlInfo.pkg.name, tomlInfo.pkg.version)
     } else {
         if (!checkForWorkspace(installConfig.globalConfig.rootPath, tomlInfo, installConfig.memberModule,
-            isDebug: installConfig.debug)) {
+            options: WorkspaceCheckOptions(isDebug: installConfig.debug))) {
             return false
         }
         for (member in COMMON_INFO.buildMembers) {
