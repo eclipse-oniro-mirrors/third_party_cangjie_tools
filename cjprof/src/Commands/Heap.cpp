@@ -12,6 +12,7 @@
 #include <getopt.h>
 #include <fstream>
 #include <climits>
+#include "Utility/ParsePid.h"
 #include "Analyzer/HeapAnalyzer.h"
 #include "Commands/Heap.h"
 
@@ -19,8 +20,9 @@ int Heap::Execute(int argc, char **argv)
 {
     HeapAnalyzer::SetProgramStartTime();
 
-    if (!ParseArgs(argc, argv)) {
-        return ERR;
+    const auto result = ParseArgs(argc, argv);
+    if (result != ParseResult::RUN) {
+        return result == ParseResult::HELP ? OK : ERR;
     }
 
     if (m_cfg.dump) {
@@ -86,7 +88,7 @@ static void ParseDepth(const char *arg, int &depth)
     depth = value;
 }
 
-bool Heap::ParseArgs(int argc, char **argv)
+Command::ParseResult Heap::ParseArgs(int argc, char **argv)
 {
 #if defined(__linux__)
     static option longOpts[] = {
@@ -147,14 +149,11 @@ bool Heap::ParseArgs(int argc, char **argv)
 
             case 'd':
             {
-                m_cfg.dump = true;
-                char *endPtr = nullptr;
-                long pid_long = strtol(optarg, &endPtr, 10);
-                if (endPtr == optarg || *endPtr != '\0' || errno == ERANGE || pid_long <= 0 || pid_long > INT_MAX) {
+                if (!ParsePid(optarg, m_cfg.pid)) {
                     fprintf(stderr, "error: Invalid pid '%s'.\n", optarg);
-                    break;
+                    return ParseResult::ERROR;
                 }
-                m_cfg.pid = static_cast<pid_t>(pid_long);
+                m_cfg.dump = true;
                 break;
             }
 
@@ -174,6 +173,9 @@ bool Heap::ParseArgs(int argc, char **argv)
                 m_cfg.verbose = true;
                 break;
 
+            case 'h':
+                PrintHelp();
+                return ParseResult::HELP;
             default:
                 interrupted = true;
                 break;
@@ -182,10 +184,10 @@ bool Heap::ParseArgs(int argc, char **argv)
 
     if (interrupted || (optind < argc)) {
         PrintHelp();
-        return false;
+        return ParseResult::ERROR;
     }
 
-    return true;
+    return ParseResult::RUN;
 }
 
 void Heap::PrintHelp()
@@ -261,7 +263,15 @@ bool Heap::DumpHeap()
         fprintf(stderr, "error: Invalid path of %s.\n", softLinkPath.c_str());
         return false;
     }
-    while (stat(data.c_str(), &sb) != 0 && errno == ENOENT) {
+    while (stat(data.c_str(), &sb) != 0) {
+        if (errno != ENOENT) {
+            fprintf(stderr, "error: Cannot inspect heap dump file '%s' (%d).\n", data.c_str(), errno);
+            return false;
+        }
+        if (kill(m_cfg.pid, 0) < 0 && errno == ESRCH) {
+            fprintf(stderr, "error: Target process exited before producing heap dump.\n");
+            return false;
+        }
         sleep(1);
     }
 

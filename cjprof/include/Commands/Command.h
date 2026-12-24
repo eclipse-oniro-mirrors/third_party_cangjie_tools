@@ -31,6 +31,9 @@ public:
     virtual void PrintHelp() = 0;
     virtual ~Command() = default;
 
+protected:
+    enum class ParseResult { RUN, HELP, ERROR };
+
 private:
     std::string m_name;
 };

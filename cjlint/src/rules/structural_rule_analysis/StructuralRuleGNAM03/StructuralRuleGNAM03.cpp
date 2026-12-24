@@ -7,6 +7,7 @@
 // The Cangjie API is in Beta. For details on its capabilities and limitations, please refer to the README file.
 
 #include "StructuralRuleGNAM03.h"
+#include <set>
 #include <regex>
 #include "common/CommonFunc.h"
 
@@ -35,23 +36,23 @@ template <typename T> auto StructuralRuleGNAM03::CheckNameRule(T &decl)
     return VisitAction::SKIP_CHILDREN;
 }
 
-bool StructuralRuleGNAM03::IsExceptionSubclass(const ClassDecl &classDecl, std::set<Ptr<ClassDecl>> declSet)
+bool StructuralRuleGNAM03::IsExceptionSubclass(const ClassDecl &classDecl)
 {
-    if (classDecl.inheritedTypes.empty()) {
-        return false;
-    }
-    for (auto &it : classDecl.inheritedTypes) {
-        if (it->ToString() == "Exception" || it->ToString() == "Error" || it->ToString() == "Throwable") {
-            return true;
+    std::vector<const ClassDecl*> pending{&classDecl};
+    std::set<const ClassDecl*> visited;
+    while (!pending.empty()) {
+        auto decl = pending.back();
+        pending.pop_back();
+        if (!decl || !visited.insert(decl).second) {
+            continue;
         }
-        if (it->GetTy() && it->GetTy()->kind == TypeKind::TYPE_CLASS) {
-            Ptr<ClassDecl> claDecl = StaticCast<ClassTy*>(it->GetTy().get())->decl;
-            if (declSet.count(claDecl) > 0) {
-                continue;
-            }
-            declSet.insert(claDecl);
-            if (IsExceptionSubclass(*claDecl, declSet)) {
+        for (auto &it : decl->inheritedTypes) {
+            auto name = it->ToString();
+            if (name == "Exception" || name == "Error" || name == "Throwable") {
                 return true;
+            }
+            if (it->GetTy() && it->GetTy()->kind == TypeKind::TYPE_CLASS) {
+                pending.push_back(StaticCast<ClassTy*>(it->GetTy().get())->decl.get());
             }
         }
     }

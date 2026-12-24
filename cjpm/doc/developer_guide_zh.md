@@ -203,6 +203,8 @@ Use "cjpm [subcommand] --help" for more information about a command.
 
 模块配置文件 `cjpm.toml` 用于配置一些基础信息、依赖项、编译选项等内容，`cjpm` 主要通过这个文件进行解析执行。
 
+使用 `commitId` 或 `cjpm install --git` 的 `--commit` 指定 Git 版本时，请填写完整的提交 ID（40 或 64 位十六进制字符，字母不区分大小写）。分支名和标签名不能为空或以 `-` 开头，并须符合 Git 对相应引用名称的要求。
+
 配置文件代码如下所示：
 
 ```toml
@@ -290,6 +292,8 @@ Use "cjpm [subcommand] --help" for more information about a command.
         [dependencies]
         pro0 = { path = "./pro0" }
         ```
+
+        通过 SSH 查询 Git 依赖的分支、标签或 `HEAD` 时，`cjpm` 使用调用方设置的 `GIT_SSH_COMMAND`，后续拉取沿用同一命令。仅当该变量未设置时，`cjpm` 才使用内置 SSH 命令。调用方指定的命令失败时，`cjpm` 直接报错，不切换命令重试。直接指定 `commitId` 时，由 Git 按自身配置选择 SSH 命令。以上设置仅作用于当前依赖的 Git 子进程。
 
     - `ffi.c` 字段：
 

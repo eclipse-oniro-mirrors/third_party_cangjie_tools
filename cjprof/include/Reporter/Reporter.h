@@ -34,7 +34,7 @@ public:
     };
 
     Reporter() : m_cfg() {}
-    virtual void Report() = 0;
+    virtual bool Report() = 0;
 
     void Configure(const Cfg &cfg)
     {
