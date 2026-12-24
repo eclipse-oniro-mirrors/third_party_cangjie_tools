@@ -17,7 +17,10 @@
 #include <sys/syscall.h>
 #include <sys/ptrace.h>
 #include <sys/wait.h>
+#include <chrono>
 #include <csignal>
+#include <cstdio>
+#include <limits>
 #include <iostream>
 #include <fstream>
 #include <sstream>
@@ -25,6 +28,7 @@
 #include <tuple>
 #include <regex>
 #include <ratio>
+#include <thread>
 #include <cxxabi.h>
 #include "Demangler/CangjieDemangle.h"
 #include "Symbol/Elf.h"
@@ -39,8 +43,38 @@
  * and the rest is the ring-buffer pages, so the ring-buffer size should be 2^n pages.
  */
 static constexpr uint64_t RBUF_SIZE = 256 * PAGE_SIZE;
-static const std::string TMP_SAMPLE_DATA_DIR = "./cjprof-logs";
-static const std::string TMP_SAMPLE_DATA_FILE_PREFIX = "./cjprof-logs/cjprof-cpu-sample-data-";
+static const std::string TMP_SAMPLE_DATA_FILE_PREFIX = "cjprof-cpu-sample-data-";
+
+static bool WaitForChildExit(pid_t pid)
+{
+    using Clock = std::chrono::steady_clock;
+    const auto deadline = Clock::now() + std::chrono::seconds(2);
+    while (Clock::now() < deadline) {
+        int status = 0;
+        const pid_t waited = waitpid(pid, &status, WNOHANG);
+        if (waited == 0) {
+            std::this_thread::sleep_until(std::min(deadline, Clock::now() + std::chrono::milliseconds(10)));
+            continue;
+        }
+        if (waited == -1) {
+            if (errno == EINTR) {
+                continue;
+            }
+            fprintf(stderr, "error: Cannot wait for child %d (%d).\n", pid, errno);
+            return false;
+        }
+        if (WIFEXITED(status) || WIFSIGNALED(status)) {
+            return true;
+        }
+        const int sig = (status >> 16) != 0 ? 0 : WSTOPSIG(status);
+        if (WIFSTOPPED(status) && ptrace(PTRACE_CONT, pid, nullptr, sig) == -1 && errno != ESRCH) {
+            fprintf(stderr, "error: Cannot resume stopping child %d (%d).\n", pid, errno);
+            return false;
+        }
+    }
+    fprintf(stderr, "error: Timed out waiting for child %d to exit.\n", pid);
+    return false;
+}
 
 static bool ContTracee(pid_t pid, int sig)
 {
@@ -53,23 +87,44 @@ static bool ContTracee(pid_t pid, int sig)
 
 bool LinuxRecorder::Start()
 {
-    if (!createDirIfNotExists(TMP_SAMPLE_DATA_DIR)) {
+    if (!CreateSampleDirectory()) {
         return false;
     }
     m_stop = false;
-    for (auto pid : TraceProcess()) {
+    m_sampleFailed = false;
+    m_pids.clear();
+    m_mmaps.clear();
+    m_symbols.clear();
+    m_dylibBases.clear();
+    auto tracedPids = TraceProcess();
+    if (tracedPids.empty()) {
+        CleanupSampleDirectory();
+        return false;
+    }
+    bool traceFailed = false;
+    for (auto pid : tracedPids) {
         ptrace(PTRACE_SETOPTIONS, pid, nullptr, PTRACE_O_TRACECLONE | PTRACE_O_TRACEEXIT);
-        Start(pid);
+        if (!Start(pid)) {
+            traceFailed = true;
+        }
     }
 
-    signal(SIGINT, [](int sig) {
-        LinuxRecorder::GetInstance().Stop();
+    const pid_t launchPid = m_cfg.mode == Cfg::LAUNCH ? tracedPids.front() : -1;
+    bool launchReaped = false;
+    pid_t reapedWakeup = -1;
+    static std::atomic<pid_t> wakeupPid{-1};
+    static_assert(std::atomic<pid_t>::is_always_lock_free);
+    wakeupPid = -1;
+    auto previousHandler = signal(SIGINT, [](int sig) {
         signal(sig, SIG_DFL);
 
         /* Create a child process that exits immediately to wake up the `wait()` system call in the following loop. */
-        if (fork() == 0) {
+        const pid_t child = fork();
+        if (child == 0) {
             _exit(0);
         }
+        wakeupPid = child;
+        LinuxRecorder::GetInstance().Stop();
     });
 
     /* Check the stop event by status */
@@ -78,18 +133,34 @@ bool LinuxRecorder::Start()
         int status = 0;
         auto pid = wait(&status);
         if (pid == -1) {
+            if (errno == EINTR) {
+                continue;
+            }
+            fprintf(stderr, "error: Cannot wait for a trace event (%d).\n", errno);
+            traceFailed = true;
             break;
         }
-        if (traceEventChecker(status, PTRACE_EVENT_CLONE)) {
-            pid_t spid = 0;
-            if (ptrace(PTRACE_GETEVENTMSG, pid, nullptr, &spid) == -1) {
+        if (WIFEXITED(status) || WIFSIGNALED(status)) {
+            if (pid == launchPid) {
+                launchReaped = true;
+            }
+            if (std::find(m_pids.begin(), m_pids.end(), pid) == m_pids.end()) {
+                reapedWakeup = pid;
+            }
+            Stop(pid);
+        } else if (traceEventChecker(status, PTRACE_EVENT_CLONE)) {
+            unsigned long eventMessage = 0;
+            if (ptrace(PTRACE_GETEVENTMSG, pid, nullptr, &eventMessage) == -1) {
                 fprintf(stderr, "error: ptrace(PTRACE_GETEVENTMSG) failed for pid %d (%d).\n", pid, errno);
+                traceFailed = true;
+                eventMessage = 0;
             }
             if (!ContTracee(pid, 0)) {
+                traceFailed = true;
                 break;
             }
-            if (spid != 0) {
-                Start(spid);
+            if (eventMessage != 0 && !Start(static_cast<pid_t>(eventMessage))) {
+                traceFailed = true;
             }
         } else if (traceEventChecker(status, PTRACE_EVENT_EXIT)) {
             Stop(pid);
@@ -99,6 +170,7 @@ bool LinuxRecorder::Start()
                 sig = 0;
             }
             if (!ContTracee(pid, sig)) {
+                traceFailed = true;
                 break;
             }
         }
@@ -108,32 +180,56 @@ bool LinuxRecorder::Start()
         Stop(m_sampleThreads.begin()->first);
     }
 
-    if (m_stop && (m_cfg.mode == LinuxRecorder::Cfg::LAUNCH)) {
-        kill(m_pids[0], SIGTERM);
-        wait(nullptr);
+    if (previousHandler != SIG_ERR) {
+        signal(SIGINT, previousHandler);
     }
-
-    MergeSampleData();
-    deleteDirIfExists(TMP_SAMPLE_DATA_DIR);
-
-    return true;
-}
-
-bool LinuxRecorder::createDirIfNotExists(const std::string& dirPath)
-{
-    struct stat sb;
-    if (stat(dirPath.c_str(), &sb) == 0) {
-        if (S_ISDIR(sb.st_mode)) {
-            return true; // Directory already exists
+    if (m_stop && launchPid > 0 && !launchReaped) {
+        if (kill(launchPid, SIGTERM) == -1 && errno != ESRCH) {
+            fprintf(stderr, "error: Cannot terminate child %d (%d).\n", launchPid, errno);
+            traceFailed = true;
+        } else if (!WaitForChildExit(launchPid)) {
+            traceFailed = true;
         }
     }
-
-    mode_t mode = 0755;
-    if (mkdir(dirPath.c_str(), mode) == -1) {
-        fprintf(stderr, "error: create directory (%s) failed.\n", dirPath.c_str());
-        return false;
+    const pid_t wakeup = wakeupPid.load();
+    if (wakeup > 0 && wakeup != reapedWakeup && !WaitForChildExit(wakeup)) {
+        traceFailed = true;
     }
 
+    bool merged = false;
+    try {
+        merged = !m_sampleFailed && MergeSampleData();
+    } catch (const std::exception &error) {
+        fprintf(stderr, "error: Cannot merge sampling data: %s.\n", error.what());
+    }
+    if (merged && !traceFailed) {
+        CleanupSampleDirectory();
+        return true;
+    }
+    if (merged) {
+        fprintf(stderr, "warning: Partial sampling data written to '%s'.\n", m_cfg.output.c_str());
+    }
+    fprintf(stderr, "error: Sampling data retained in '%s'.\n", m_sampleDirectory.c_str());
+    close(m_sampleDirectoryFd);
+    m_sampleDirectoryFd = -1;
+    return false;
+}
+
+bool LinuxRecorder::CreateSampleDirectory()
+{
+    // Use a fresh private directory in the caller's working directory.
+    char path[] = "./cjprof-logs-XXXXXX";
+    if (mkdtemp(path) == nullptr) {
+        fprintf(stderr, "error: Cannot create private sampling directory (%d).\n", errno);
+        return false;
+    }
+    m_sampleDirectory = path;
+    m_sampleDirectoryFd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (m_sampleDirectoryFd < 0) {
+        fprintf(stderr, "error: Cannot open sampling directory '%s' (%d).\n", path, errno);
+        rmdir(path);
+        return false;
+    }
     return true;
 }
 
@@ -157,12 +253,14 @@ void LinuxRecorder::SampleThreadEntry(pid_t pid)
 
     int fd = static_cast<int>(syscall(__NR_perf_event_open, &attr, pid, -1, -1, 0));
     if (fd < 0) {
+        m_sampleFailed = true;
         fprintf(stderr, "error: Open perf event failed (%d).\n", errno);
         return;
     }
 
     auto addr = mmap(0, PAGE_SIZE + RBUF_SIZE, PROT_READ, MAP_SHARED, fd, 0);
     if (addr == MAP_FAILED) {
+        m_sampleFailed = true;
         fprintf(stderr, "error: No memory enough for sample data.\n");
         close(fd);
         return;
@@ -176,11 +274,26 @@ void LinuxRecorder::SampleThreadEntry(pid_t pid)
 
     signal(SIGIO, [](int sig) { (void)sig; });
 
-    ioctl(fd, PERF_EVENT_IOC_RESET, 0);
-    ioctl(fd, PERF_EVENT_IOC_ENABLE, 0);
+    if (ioctl(fd, PERF_EVENT_IOC_RESET, 0) < 0 || ioctl(fd, PERF_EVENT_IOC_ENABLE, 0) < 0) {
+        fprintf(stderr, "error: Cannot enable perf event (%d).\n", errno);
+        m_sampleFailed = true;
+        munmap(addr, PAGE_SIZE + RBUF_SIZE);
+        close(fd);
+        return;
+    }
 
-    std::ofstream ofs(TMP_SAMPLE_DATA_FILE_PREFIX + std::to_string(pid));
-    if (!ofs.fail()) {
+    std::string name = TMP_SAMPLE_DATA_FILE_PREFIX + std::to_string(pid);
+    int sampleFd = openat(m_sampleDirectoryFd, name.c_str(),
+        O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    FILE *sample = sampleFd < 0 ? nullptr : fdopen(sampleFd, "wb");
+    if (sample != nullptr) {
+        auto writeSample = [&](const char *data, size_t size) {
+            if (size != 0 && fwrite(data, 1, size, sample) != size) {
+                m_sampleFailed = true;
+                return false;
+            }
+            return true;
+        };
         auto rinfo = (const perf_event_mmap_page *)addr;
         std::string_view rbuf((const char *)addr + PAGE_SIZE, RBUF_SIZE);
         uint64_t last = 0;
@@ -188,17 +301,29 @@ void LinuxRecorder::SampleThreadEntry(pid_t pid)
             uint64_t head = rinfo->data_head % RBUF_SIZE;
             uint64_t tail = last;
             if (head >= tail) {
-                ofs.write(rbuf.data() + tail, head - tail);
+                if (!writeSample(rbuf.data() + tail, head - tail)) {
+                    break;
+                }
             } else {
-                ofs.write(rbuf.data() + tail, RBUF_SIZE - tail);
-                ofs.write(rbuf.data(), head);
+                if (!writeSample(rbuf.data() + tail, RBUF_SIZE - tail) ||
+                    !writeSample(rbuf.data(), head)) {
+                    break;
+                }
             }
 
             last = head;
             usleep(1);
         }
 
-        ofs.close();
+        if (fclose(sample) != 0) {
+            m_sampleFailed = true;
+        }
+    } else {
+        if (sampleFd >= 0) {
+            close(sampleFd);
+        }
+        m_sampleFailed = true;
+        fprintf(stderr, "error: Cannot create sampling file '%s' (%d).\n", name.c_str(), errno);
     }
 
     ioctl(fd, PERF_EVENT_IOC_DISABLE, 0);
@@ -236,7 +361,7 @@ static std::string GetSymNameByAddr(const std::vector<Symbol> &syms, uint64_t ad
     return "";
 }
 
-void LinuxRecorder::MergeSampleData()
+bool LinuxRecorder::MergeSampleData()
 {
     printf("Generating sampling data...\n");
     for (auto mmap : m_mmaps) {
@@ -257,39 +382,51 @@ void LinuxRecorder::MergeSampleData()
 
     Hprof hprof;
     for (auto pid : m_pids) {
-        std::string file = TMP_SAMPLE_DATA_FILE_PREFIX + std::to_string(pid);
-        std::ifstream ifs(file);
-        if (ifs.fail()) {
-            continue;
+        std::string name = TMP_SAMPLE_DATA_FILE_PREFIX + std::to_string(pid);
+        int fd = openat(m_sampleDirectoryFd, name.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+        if (fd < 0) {
+            fprintf(stderr, "error: Cannot open sampling file '%s' (%d).\n", name.c_str(), errno);
+            return false;
         }
-
-        ifs.seekg(0, ifs.end);
-        auto pos = ifs.tellg();
-        if (pos < 0) {
-            fprintf(stderr, "error: Cannot determine '%s' file size.\n", file.c_str());
-            continue;
+        struct stat info = {};
+        if (fstat(fd, &info) < 0 || !S_ISREG(info.st_mode) || info.st_uid != geteuid() ||
+            info.st_nlink != 1 || (info.st_mode & 0077) != 0 || info.st_size < 0 ||
+            static_cast<uintmax_t>(info.st_size) > std::numeric_limits<size_t>::max()) {
+            fprintf(stderr, "error: Invalid sampling file '%s'.\n", name.c_str());
+            close(fd);
+            return false;
         }
-        uint64_t size = static_cast<uint64_t>(pos);
+        // Own the descriptor across allocations and decoding, including exceptions.
+        auto closer = [](FILE *file) { fclose(file); };
+        std::unique_ptr<FILE, decltype(closer)> input(fdopen(fd, "rb"), closer);
+        if (!input) {
+            close(fd);
+            return false;
+        }
+        size_t size = static_cast<size_t>(info.st_size);
         auto data = std::make_unique<char[]>(size);
-
-        ifs.seekg(0, ifs.beg);
-        ifs.read(data.get(), size);
-        ifs.close();
-
-        unlink(file.c_str());
+        if (size != 0 && fread(data.get(), 1, size, input.get()) != size) {
+            fprintf(stderr, "error: Cannot read complete sampling file '%s'.\n", name.c_str());
+            return false;
+        }
 
         AnalyzeSampleData(hprof, std::move(data), size);
     }
 
-    std::ofstream ofs(m_cfg.output);
-    if (ofs.fail()) {
+    auto data = hprof.GenData();
+    std::ofstream output(m_cfg.output, std::ios::binary);
+    if (!output) {
         fprintf(stderr, "error: Create out file '%s' failed.\n", m_cfg.output.c_str());
-        return;
+        return false;
     }
 
-    auto data = hprof.GenData();
-    ofs.write(data.data(), data.size());
-    ofs.close();
+    output.write(data.data(), data.size());
+    output.close();
+    if (output.fail()) {
+        fprintf(stderr, "error: Cannot finish output file '%s'.\n", m_cfg.output.c_str());
+        return false;
+    }
+    return true;
 }
 
 void LinuxRecorder::AnalyzeSampleData(Hprof &hprof, std::unique_ptr<char[]> data, size_t size)
@@ -323,9 +460,15 @@ void LinuxRecorder::AnalyzeSampleData(Hprof &hprof, std::unique_ptr<char[]> data
             if (addr == 0) {
                 break;
             }
+            if (addr >= PERF_CONTEXT_MAX) {
+                continue;
+            }
 
             auto mmap = std::lower_bound(m_mmaps.begin(), m_mmaps.end(), Mmap({ addr, 1, "", false }));
             if (mmap == m_mmaps.end() || addr < mmap->addr) {
+                std::ostringstream frame;
+                frame << "[unknown@0x" << std::hex << addr << "]";
+                callChain.push_back(frame.str());
                 continue;
             }
 
@@ -348,15 +491,20 @@ void LinuxRecorder::AnalyzeSampleData(Hprof &hprof, std::unique_ptr<char[]> data
     }
 }
 
-void LinuxRecorder::deleteDirIfExists(const std::string& dirPath)
+void LinuxRecorder::CleanupSampleDirectory()
 {
-    struct stat sb;
-    if (stat(dirPath.c_str(), &sb) == 0) {
-        if (S_ISDIR(sb.st_mode)) {
-            rmdir(dirPath.c_str());
+    for (auto pid : m_pids) {
+        std::string name = TMP_SAMPLE_DATA_FILE_PREFIX + std::to_string(pid);
+        if (unlinkat(m_sampleDirectoryFd, name.c_str(), 0) != 0 && errno != ENOENT) {
+            fprintf(stderr, "warning: Cannot remove sampling file '%s' (%d).\n", name.c_str(), errno);
         }
     }
-    return;
+    close(m_sampleDirectoryFd);
+    m_sampleDirectoryFd = -1;
+    if (rmdir(m_sampleDirectory.c_str()) != 0) {
+        fprintf(stderr, "warning: Cannot remove sampling directory '%s' (%d).\n",
+            m_sampleDirectory.c_str(), errno);
+    }
 }
 
 
@@ -367,7 +515,7 @@ bool LinuxRecorder::IsSampleThreadStopRequested(pid_t pid)
     return (it == m_stopSampleThread.end()) || it->second;
 }
 
-void LinuxRecorder::Start(pid_t pid)
+bool LinuxRecorder::Start(pid_t pid)
 {
     m_pids.push_back(pid);
     {
@@ -377,7 +525,9 @@ void LinuxRecorder::Start(pid_t pid)
     m_sampleThreads[pid] = std::thread(&LinuxRecorder::SampleThreadEntry, this, pid);
     if (!ContTracee(pid, 0)) {
         Stop(pid);
+        return false;
     }
+    return true;
 }
 
 void LinuxRecorder::Stop(pid_t pid)
@@ -387,8 +537,9 @@ void LinuxRecorder::Stop(pid_t pid)
         return;
     }
 
-    if (pid == m_pids[0]) {
-        HandleProcessMaps(pid);
+    if (pid == m_pids[0] && !HandleProcessMaps(pid)) {
+        fprintf(stderr, "warning: Cannot read process maps for pid %d. Unresolved frames will show raw addresses.\n",
+            pid);
     }
 
     {
@@ -403,18 +554,20 @@ void LinuxRecorder::Stop(pid_t pid)
     ptrace(PTRACE_DETACH, pid, nullptr, nullptr);
 }
 
-void LinuxRecorder::HandleProcessMaps(pid_t pid)
+bool LinuxRecorder::HandleProcessMaps(pid_t pid)
 {
     std::ifstream ifs("/proc/" + std::to_string(pid) + "/maps");
     if (ifs.fail()) {
-        return;
+        return false;
     }
 
     std::vector<std::string> lines;
-    while (!ifs.eof()) {
-        std::string line;
-        std::getline(ifs, line);
+    std::string line;
+    while (std::getline(ifs, line)) {
         lines.push_back(line);
+    }
+    if (ifs.bad() || (ifs.fail() && !ifs.eof())) {
+        return false;
     }
 
     ifs.close();
@@ -442,6 +595,7 @@ void LinuxRecorder::HandleProcessMaps(pid_t pid)
             m_mmaps.push_back({ start, end - start, name, Elf::GetType(name) == Elf::Type::DYN });
         }
     }
+    return true;
 }
 
 static std::vector<pid_t> GetSubPid(pid_t pid)
@@ -491,9 +645,16 @@ std::vector<pid_t> LinuxRecorder::TraceProcess()
     }
 
     int status = 0;
-    waitpid(pid, &status, 0);
-    if (WIFEXITED((unsigned int)status)) {
-        fprintf(stderr, "error: Execute '%s' failed (%u).\n", m_cfg.argv[0], WEXITSTATUS((unsigned int)status));
+    pid_t waited;
+    do {
+        waited = waitpid(pid, &status, 0);
+    } while (waited < 0 && errno == EINTR);
+    if (waited != pid || !WIFSTOPPED(status)) {
+        if (m_cfg.mode == Cfg::LAUNCH) {
+            fprintf(stderr, "error: Cannot start tracing command '%s'.\n", m_cfg.argv[0]);
+        } else {
+            fprintf(stderr, "error: Cannot start tracing process %d.\n", pid);
+        }
         return pids;
     }
 
@@ -504,8 +665,17 @@ std::vector<pid_t> LinuxRecorder::TraceProcess()
                 continue;
             }
 
-            ptrace(PTRACE_ATTACH, spid, 0, 0);
-            waitpid(spid, nullptr, 0);
+            if (ptrace(PTRACE_ATTACH, spid, 0, 0) < 0) {
+                fprintf(stderr, "warning: Cannot attach thread %d (%d); skipping.\n", spid, errno);
+                continue;
+            }
+            do {
+                waited = waitpid(spid, &status, __WALL);
+            } while (waited < 0 && errno == EINTR);
+            if (waited != spid || !WIFSTOPPED(status)) {
+                fprintf(stderr, "warning: Cannot confirm stop of thread %d; skipping.\n", spid);
+                continue;
+            }
 
             pids.push_back(spid);
         }

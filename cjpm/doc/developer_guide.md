@@ -197,6 +197,8 @@ Key commands are described below:
 
 The module configuration file `cjpm.toml` defines basic information, dependencies, compile options, etc. `cjpm` primarily parses and executes based on this file.
 
+When pinning a Git dependency with `commitId` or using `cjpm install --git` with `--commit`, supply the full commit ID (40 or 64 hexadecimal digits, case-insensitive). Branch and tag names must be nonempty, must not start with `-`, and must follow Git naming rules for the respective reference type.
+
 Example configuration:
 
 ```toml
@@ -280,6 +282,9 @@ Key configuration fields:
       [dependencies]
       pro0 = { path = "./pro0" }
       ```
+
+      When resolving a Git branch, tag, or `HEAD` over SSH, `cjpm` uses the caller's `GIT_SSH_COMMAND` for both lookup and fetch. It uses the built-in SSH command only if the variable is unset. If the caller's command fails, `cjpm` reports the error without retrying with another command. For an explicit `commitId`, Git selects the SSH command using its own configuration. These settings apply only to Git subprocesses for the current dependency.
+
     - `ffi.c`: Configures external C library dependencies.
       ```toml
       [ffi.c]

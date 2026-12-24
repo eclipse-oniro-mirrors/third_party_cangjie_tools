@@ -8,14 +8,20 @@
 
 #include <map>
 #include <algorithm>
+#include <cstdio>
 #include <tuple>
 #include "Reporter/FlatReporter.h"
 
-void FlatReporter::Report()
+bool FlatReporter::Report()
 {
     size_t total = 0;
+    size_t skipped = 0;
     std::map<std::string, std::tuple<size_t, size_t>> funcs;
-    for (auto sample : m_samplesData) {
+    for (const auto &sample : m_samplesData) {
+        if (sample.stackTrace.empty()) {
+            skipped += sample.num;
+            continue;
+        }
         total += sample.num;
         for (auto func : sample.stackTrace) {
             if (funcs.find(func) == funcs.end()) {
@@ -32,6 +38,9 @@ void FlatReporter::Report()
         }
     }
 
+    if (skipped != 0) {
+        fprintf(stderr, "warning: Skipped %zu samples with empty stack traces.\n", skipped);
+    }
     std::vector<std::pair<std::string, std::tuple<size_t, size_t>>> vec(funcs.begin(), funcs.end());
     auto comp = [](const std::pair<std::string, std::tuple<size_t, size_t>> &a,
         const std::pair<std::string, std::tuple<size_t, size_t>> &b) {
@@ -51,4 +60,9 @@ void FlatReporter::Report()
             static_cast<double>(std::get<0>(func.second)) * 100.00 / static_cast<double>(total),
             static_cast<double>(std::get<1>(func.second)) * 100.00 / static_cast<double>(total), func.first.c_str());
     }
+    if (std::fflush(stdout) == EOF || std::ferror(stdout)) {
+        fprintf(stderr, "error: Cannot write flat report to standard output.\n");
+        return false;
+    }
+    return true;
 }

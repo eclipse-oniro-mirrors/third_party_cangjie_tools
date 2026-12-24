@@ -49,7 +49,7 @@ public class GlobalConfig {
         this.moduleFullName = _moduleFullName
         this.outPath = _outPath
         this.arkTSMoudleName = _arkTSMoudleName
-        this.fileName = fileName
+        this.fileName = sanitizeIdentifierPart(fileName)
 
         if (moduleFullName.contains("@hms")) {
             isHms = true
@@ -61,7 +61,11 @@ public class GlobalConfig {
         } else {
             requireModuleName = removeTsSuffix(moduleFullName)
         }
-        requireModulePrefixToken = Token(TokenKind.IDENTIFIER, requireModulePrefix ?? "None")
+        // getJSModule takes the prefix as ?String: emit a string literal, or the plain None identifier when absent.
+        requireModulePrefixToken = match (requireModulePrefix) {
+            case Some(p) => Token(TokenKind.IDENTIFIER, toCangjieStringLiteral(p))
+            case None => Token(TokenKind.IDENTIFIER, "None")
+        }
 
         if (cjModuleName.isEmpty()) {
             cjModuleName = getCjModuleNameForTpc()
@@ -167,9 +171,9 @@ public class GlobalConfig {
     public func getCjModuleNameForTpc(): String {
         let moduleName = moduleFullName.replace("@", "").replace("hms", "").replace("ohos", "")
 
-        "tpc" + removeTsSuffix(moduleName)
+        sanitizeCJPackageName("tpc" + removeTsSuffix(moduleName))
     }
-    
+
     // Collect all required union member counts by scanning all types in the module
     public func collectRequiredUnionMemberCounts(): Unit {
         for (i in 0..this.moduleMeta.namespaces.size) {
@@ -177,11 +181,11 @@ public class GlobalConfig {
             if (cns.isEmpty()) {
                 continue
             }
-            
+
             // Scan properties in classes
             for ((_, c) in cns.classes) {
                 let result = HashSet<String>()
-                c.typeParameters |> map {it => it.name.replace(" ", "")} |> forEach {item => 
+                c.typeParameters |> map {it => it.name.replace(" ", "")} |> forEach {item =>
                     result.add(item)
                 }
                 for (p in c.properties) {
@@ -202,7 +206,7 @@ public class GlobalConfig {
                     if (let Some(v) <- scanTypeForAnonymousInterface(m.returnTypeNode)) {
                         m.returnTypeNode = v
                     }
-                    m.typeParameters |> map {it => it.name.replace(" ", "")} |> forEach {item => 
+                    m.typeParameters |> map {it => it.name.replace(" ", "")} |> forEach {item =>
                         result.add(item)
                     }
                     if (let Some(v) <- scanTypeForUnions(m.returnTypeNode, result)) {
@@ -210,11 +214,11 @@ public class GlobalConfig {
                     }
                 }
             }
-            
+
             // Scan properties in interfaces
             for ((_, iface) in cns.interfaces) {
                 let result = HashSet<String>()
-                iface.typeParameters |> map {it => it.name.replace(" ", "")} |> forEach {item => 
+                iface.typeParameters |> map {it => it.name.replace(" ", "")} |> forEach {item =>
                     result.add(item)
                 }
                 for (p in iface.properties) {
@@ -235,15 +239,15 @@ public class GlobalConfig {
                     if (let Some(v) <- scanTypeForAnonymousInterface(m.returnTypeNode)) {
                         m.returnTypeNode = v
                     }
-                    m.typeParameters |> map {it => it.name.replace(" ", "")} |> forEach {item => 
+                    m.typeParameters |> map {it => it.name.replace(" ", "")} |> forEach {item =>
                         result.add(item)
                     }
                     if (let Some(v) <- scanTypeForUnions(m.returnTypeNode, result)) {
                         m.returnTypeNode = v
-                    }   
+                    }
                 }
             }
-            
+
             // Scan global methods
             for (m in cns.methods) {
                 for (param in m.parameters) {
@@ -260,12 +264,12 @@ public class GlobalConfig {
                     declare function testGeneric<T>(t:T): T | string
                 */
                 let result = HashSet<String>()
-                m.typeParameters |> map {it => it.name.replace(" ", "")} |> forEach {item => 
+                m.typeParameters |> map {it => it.name.replace(" ", "")} |> forEach {item =>
                     result.add(item)
                 }
                 if (let Some(v) <- scanTypeForUnions(m.returnTypeNode, result)) {
                         m.returnTypeNode = v
-                } 
+                }
             }
 
              // Scan global types
@@ -282,13 +286,13 @@ public class GlobalConfig {
              }
         }
     }
-    
+
     // Recursively scan a type for union types and record their member counts
     // isTopLevelTSUnion indicates whether it is the outermost TsUnion type, such as type. The outermost TsUnion is not translated into TsRef(AutogenType***)
     private func scanTypeForUnions(ty: TsType, genericParameters: HashSet<String>, isTopLevelTSUnion!: Bool = false): Option<TsType> {
         match (ty) {
             case TsUnion(elements) => return processTsUnionElementsForScan(elements, ty, genericParameters, isTopLevelTSUnion)
-            case TsArray(elemTy) => 
+            case TsArray(elemTy) =>
                 let elementType = if (let Some(v) <- scanTypeForUnions(elemTy, genericParameters)) {
                     v
                 } else {
@@ -297,22 +301,22 @@ public class GlobalConfig {
                 return TsArray(elementType)
             case TsOptional(elemTy) => scanTypeForUnions(elemTy, genericParameters)
             case TsTypeRef(temp, arr) =>
-                let elements = arr.map {item => 
+                let elements = arr.map {item =>
                     if (let Some(v) <- scanTypeForUnions(item, genericParameters)) {
                         v
                     } else {
                         item
                     }
                 }
-                return TsTypeRef(temp, elements) 
+                return TsTypeRef(temp, elements)
             case TsTuple(elems) =>
-                let elements = elems.map {item => 
+                let elements = elems.map {item =>
                     if (let Some(v) <- scanTypeForUnions(item, genericParameters)) {
                         v
                     } else {
                         item
                     }
-                } 
+                }
                 return TsTuple(elements)
             case TsFunction(ret, params, temp) =>
                 let returnType = if (let Some(v) <- scanTypeForUnions(ret, genericParameters)) {
@@ -320,7 +324,7 @@ public class GlobalConfig {
                     } else {
                         ret
                     }
-                let elements = params.map {item => 
+                let elements = params.map {item =>
                     if (let Some(v) <- scanTypeForUnions(item.ty, genericParameters)) {
                         item.ty = v
                         item
@@ -337,7 +341,7 @@ public class GlobalConfig {
     // Process TsUnion elements: recursively scan for nested unions, filter null/undefined,
     // collect generic parameter names, and register auto-generated union types.
     private func processTsUnionElementsForScan(elements: ArrayList<TsType>, ty: TsType, genericParameters: HashSet<String>, isTopLevelTSUnion: Bool): Option<TsType> {
-        for (i in 0..elements.size) { 
+        for (i in 0..elements.size) {
             if (let Some(v) <- scanTypeForUnions(elements[i], genericParameters)) {
                 elements[i] = v
             }
@@ -362,11 +366,11 @@ public class GlobalConfig {
             }
             let tempName = ty.toString().replace(" ", "")
             let paramIndex = count.fetchAdd(1)
-            let paramName = "AutoGenType${paramIndex}In${fileName}"
+            let paramName = "AutoGenType${paramIndex}In${sanitizeIdentifierPart(fileName)}"
             if (!isTopLevelTSUnion) {
                 requiredUnionMembers.add((paramName, ty, result))
             }
-            let temp = result |> map {item => 
+            let temp = result |> map {item =>
                 let tp = TypeParameter()
                 tp.name = item
                 tp
@@ -380,15 +384,15 @@ public class GlobalConfig {
     private func scanTypeForAnonymousInterface(ty: TsType, genericParameters!: HashSet<String> = HashSet<String>()): Option<TsType> {
         match (ty) {
             case TsUnion(elems) =>
-                let elements = elems.map {item => 
+                let elements = elems.map {item =>
                     if (let Some(v) <- scanTypeForAnonymousInterface(item)) {
                         v
                     } else {
                         item
                     }
-                } 
+                }
                 return TsUnion(elements)
-            case TsArray(elemTy) => 
+            case TsArray(elemTy) =>
                 let elementType = if (let Some(v) <- scanTypeForAnonymousInterface(elemTy)) {
                     v
                 } else {
@@ -397,22 +401,22 @@ public class GlobalConfig {
                 return TsArray(elementType)
             case TsOptional(elemTy) => scanTypeForAnonymousInterface(elemTy)
             case TsTypeRef(temp, arr) =>
-                let elements = arr.map {item => 
+                let elements = arr.map {item =>
                     if (let Some(v) <- scanTypeForAnonymousInterface(item)) {
                         v
                     } else {
                         item
                     }
                 }
-                return TsTypeRef(temp, elements) 
+                return TsTypeRef(temp, elements)
             case TsTuple(elems) =>
-                let elements = elems.map {item => 
+                let elements = elems.map {item =>
                     if (let Some(v) <- scanTypeForAnonymousInterface(item)) {
                         v
                     } else {
                         item
                     }
-                } 
+                }
                 return TsTuple(elements)
             case TsFunction(ret, params, temp) =>
                 let returnType = if (let Some(v) <- scanTypeForAnonymousInterface(ret)) {
@@ -420,7 +424,7 @@ public class GlobalConfig {
                     } else {
                         ret
                     }
-                let elements = params.map {item => 
+                let elements = params.map {item =>
                     if (let Some(v) <- scanTypeForAnonymousInterface(item.ty)) {
                         item.ty = v
                         item
@@ -433,9 +437,9 @@ public class GlobalConfig {
                 let propertiesNew = ArrayList<Property>()
                 let boxed = Box<ArrayList<Property>>(propertiesNew)
                 let generics = ArrayList<String>()
-                members.map {item:TsMember => 
+                members.map {item:TsMember =>
                     match (item) {
-                        case TsProperty(name, ty, optional) => 
+                        case TsProperty(name, ty, optional) =>
                             let result = Property()
                             result.propKey = name
                             result.propType = ty.toString()
@@ -463,8 +467,8 @@ public class GlobalConfig {
                     var objectType = ObjectType()
                     objectType.properties = propertiesNew
                     let paramIndex = count.fetchAdd(1)
-                    let paramName = "AutoGenType${paramIndex}In${fileName}"
-                    let temp = generics |> map {item => 
+                    let paramName = "AutoGenType${paramIndex}In${sanitizeIdentifierPart(fileName)}"
+                    let temp = generics |> map {item =>
                         let result = TypeParameter()
                         result.name = item
                         result
@@ -478,7 +482,7 @@ public class GlobalConfig {
                     }
                     return Some(TsTypeRef(paramName))
                 }
-                
+
             case _ => ()
         }
         return ty

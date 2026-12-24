@@ -22,7 +22,7 @@ public:
 
 private:
     Record() : Command("record") {}
-    bool ParseArgs(int argc, char **argv, Recorder::Cfg &cfg);
+    ParseResult ParseArgs(int argc, char **argv, Recorder::Cfg &cfg);
 };
 
 #endif // RECORD_H

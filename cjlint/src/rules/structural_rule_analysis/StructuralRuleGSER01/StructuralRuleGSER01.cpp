@@ -7,6 +7,7 @@
 // The Cangjie API is in Beta. For details on its capabilities and limitations, please refer to the README file.
 
 #include "StructuralRuleGSER01.h"
+#include <set>
 #include "cangjie/AST/Match.h"
 #include "common/CommonFunc.h"
 
@@ -17,14 +18,18 @@ using namespace Meta;
 
 const std::string* StructuralRuleGSER01::GetStringExprVal(Ptr<Expr> expr)
 {
-    if (auto constExpr = DynamicCast<LitConstExpr*>(expr.get()); constExpr) {
-        return &constExpr->stringValue;
-    } else if (auto refExpr = DynamicCast<RefExpr*>(expr.get()); refExpr) {
-        if (auto varDecl = DynamicCast<VarDecl*>(refExpr->ref.target.get()); varDecl) {
-            return GetStringExprVal(varDecl->initializer.get());
+    std::set<VarDecl*> visited;
+    while (expr) {
+        if (auto literal = DynamicCast<LitConstExpr*>(expr.get())) {
+            return &literal->stringValue;
         }
+        auto ref = DynamicCast<RefExpr*>(expr.get());
+        auto var = ref ? DynamicCast<VarDecl*>(ref->ref.target.get()) : nullptr;
+        if (!var || !visited.insert(var).second) {
+            return nullptr;
+        }
+        expr = var->initializer.get();
     }
-
     return nullptr;
 }
 

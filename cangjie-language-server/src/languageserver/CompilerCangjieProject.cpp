@@ -2028,7 +2028,6 @@ bool CompilerCangjieProject::Compiler(const std::string &moduleUri,
     }
     FullCompilation();
     ReleaseMemoryAsync();
-    Logger::Instance().CleanKernelLog(std::this_thread::get_id());
     // init fileCache packageInstance
     for (const auto &item : pLRUCache->GetMpKey()) {
         if (!InitCache(pLRUCache->Get(item), item)) {
