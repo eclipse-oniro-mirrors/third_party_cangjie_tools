@@ -110,9 +110,6 @@ private:
 
     std::string onEditName;
 
-    bool isCompleteRunning = false;
-    mutable std::mutex completionMtx;
-    std::function<void()> waitingCompletionTask = nullptr;
 };
 
 class AsyncTaskRunner {

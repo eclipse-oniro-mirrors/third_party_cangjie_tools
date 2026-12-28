@@ -198,6 +198,16 @@ static void AnalyseComments(
     }
 }
 
+static bool LoadExcludeLists(ConfigContext& configContext, CodeCheckDiagnosticEngine& diagEngine)
+{
+    Json jsonInfo;
+    if (CommonFunc::ReadJsonFileToJsonInfo(JSONPATH, configContext, jsonInfo) != OK) {
+        return false;
+    }
+    diagEngine.SetJsonInfo(jsonInfo);
+    return true;
+}
+
 static int CheckCode()
 {
     ConfigContext& configContext = ConfigContext::GetInstance();
@@ -207,9 +217,9 @@ static int CheckCode()
     SourceManager sm;
     CodeCheckDiagnosticEngine diagEngine;
     diagEngine.SetSourceManager(&sm);
-    Json jsonInfo;
-    (void)CommonFunc::ReadJsonFileToJsonInfo(JSONPATH, configContext, jsonInfo);
-    diagEngine.SetJsonInfo(jsonInfo);
+    if (!LoadExcludeLists(configContext, diagEngine)) {
+        return JSON_READ_ERR;
+    }
     std::vector<std::string> cjPaths;
     for (const auto& srcFileDir : srcFileDirs) {
         std::vector<std::string> cjPathsTemp;
@@ -230,9 +240,6 @@ static int CheckCode()
     AnalyseComments(multiCjlintIgnore, finalCjlintIgoreInfos);
     diagEngine.SetCjlintIgnoreInfos(finalCjlintIgoreInfos);
 
-    if (!reportFile.empty()) {
-        diagEngine.SetReportToFile(reportFile, format);
-    }
     std::string path = configContext.GetModulesDir();
     if (path.empty()) {
         path = configContext.GetCangjieHomePath();
@@ -245,10 +252,12 @@ static int CheckCode()
 
     auto checker = Checker(&diagEngine);
     auto res = checker.CheckCode();
-    if (!reportFile.empty() && !diagEngine.DiagnosticToFile()) {
-        return ERR;
+    // Do not let the destructor overwrite a report when checking could not start.
+    if (reportFile.empty() || res == ERR) {
+        return res;
     }
-    return res;
+    diagEngine.SetReportToFile(reportFile, format);
+    return diagEngine.DiagnosticToFile() ? res : ERR;
 }
 
 static int CheckAndSetCangjieHome(const char** envp)

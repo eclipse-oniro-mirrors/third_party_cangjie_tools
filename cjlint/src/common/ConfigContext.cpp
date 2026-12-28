@@ -7,6 +7,7 @@
 // The Cangjie API is in Beta. For details on its capabilities and limitations, please refer to the README file.
 
 #include "common/ConfigContext.h"
+#include "common/CommonFunc.h"
 #include "cangjie/Utils/FileUtil.h"
 #include "checker/Checker.h"
 
@@ -42,22 +43,30 @@ void ConfigContext::SetModulesDir(const std::string moduleFileDirInput)
 
 void ConfigContext::AddExcludeList(const std::string excludeFile)
 {
-    if (excludeFile.rfind(DEFAULT_EXCLUSION_FORMAT) == excludeFile.size() - DEFAULT_EXCLUSION_FORMAT.size()) {
+    if (CommonFunc::HasEnding(excludeFile, DEFAULT_EXCLUSION_FORMAT)) {
         // config file
-        this->defaultExclusion = false;
         auto absConfigDir = FileUtil::GetAbsPath(FileUtil::JoinPath(this->srcFileDir[0], excludeFile));
-        if (!absConfigDir.has_value()) {
+        if (!absConfigDir.has_value() || FileUtil::IsDir(absConfigDir.value())) {
             return;
         }
         auto configDir = absConfigDir.value();
         std::ifstream configInput(configDir);
-        std::string configInputLine;
-        auto separatorIndex = configDir.rfind(PATH_SEPARATOR);
-        if (separatorIndex != std::string::npos) {
-            configDir = configDir.substr(0, separatorIndex);
+        if (!configInput.is_open()) {
+            return;
         }
+        std::string configInputLine;
+        configDir = configDir.substr(0, configDir.rfind(PATH_SEPARATOR));
+        // Only a completely read file can replace the default exclusions.
+        std::vector<std::string> lines;
         while (std::getline(configInput, configInputLine)) {
-            this->AddExcludeRule(configDir, configInputLine);
+            lines.emplace_back(configInputLine);
+        }
+        if (configInput.bad() || !configInput.eof()) {
+            return;
+        }
+        this->defaultExclusion = false;
+        for (const auto& line : lines) {
+            this->AddExcludeRule(configDir, line);
         }
     } else {
         this->AddExcludeRule(this->srcFileDir[0], excludeFile);
