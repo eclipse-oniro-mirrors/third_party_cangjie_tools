@@ -417,11 +417,11 @@ nlohmann::json GetServerCapabilities(int syncKind)
     serverCapabilities["renameProvider"]["prepareProvider"] = true;
     serverCapabilities["typeHierarchyProvider"] = true;
     serverCapabilities["callHierarchyProvider"] = true;
-    serverCapabilities["documentLinkProvider"]["resolveProvider"] = true;
+    serverCapabilities["documentLinkProvider"]["resolveProvider"] = false;
     serverCapabilities["completionProvider"]["resolveProvider"] = false;
     serverCapabilities["breakpointsProvider"] = true;
     if (!MessageHeaderEndOfLine::GetIsDeveco()) {
-        serverCapabilities["codeLensProvider"]["resolveProvider"] = true;
+        serverCapabilities["codeLensProvider"]["resolveProvider"] = false;
     }
     serverCapabilities["crossLanguageDefinition"] = true;
     serverCapabilities["findFileReferences"] = true;
@@ -444,7 +444,7 @@ nlohmann::json GetServerCapabilities(int syncKind)
     }
     // adapt for vscode clangd
     serverCapabilities["semanticTokensProvider"]["range"] = false;
-    serverCapabilities["semanticTokensProvider"]["full"]["delta"] = true;
+    serverCapabilities["semanticTokensProvider"]["full"] = true;
 
     if (MessageHeaderEndOfLine::GetIsDeveco()) {
         serverCapabilities["codeActionProvider"] = true;

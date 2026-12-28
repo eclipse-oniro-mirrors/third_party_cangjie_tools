@@ -169,8 +169,9 @@ dberr_no PopulateSymbolWithRank(const sqldb::Result &row, Symbol &sym)
         sym.syscap, sym.pkgModifier, sym.curModule, sym.curMacroCall.fileUri, sym.curMacroCall.begin.line,
         sym.curMacroCall.begin.column, sym.curMacroCall.end.line, sym.curMacroCall.end.column, sym.cjdSignature,
         sym.rank);
-        sym.id = GetIDFromArray(idArray);
-    return true;
+    sym.idArray = idArray;
+    sym.id = GetIDFromArray(idArray);
+    return 0;
 }
 // LCOV_EXCL_STOP
 void PopulateComment(const sqldb::Result &row, Comment &comment)
@@ -289,6 +290,9 @@ std::string AddPercentAfterEachUTF8Char(const std::string& input)
             continue;
         }
 
+        if (c == '%' || c == '_' || c == '!') {
+            result += '!';
+        }
         result.append(input.substr(i, charLen));
         result += '%';
         i += charLen;
@@ -713,10 +717,21 @@ dberr_no IndexDatabase::GetMatchingSymbols(
         patternStream << '"' << token << '"' << '*' << ' ';
     });
     std::string pattern = patternStream.str();
+    // The FTS tokenizer only indexes ASCII words. Preserve literal operators and Unicode names.
+    bool literal = pattern.empty() || std::any_of(query.begin(), query.end(), [](unsigned char c) {
+        return c >= 0x80;
+    });
+    if (literal) {
+        if (query.empty()) {
+            return 0;
+        }
+        pattern = query;
+    }
 #ifndef NO_EXCEPTIONS
     try {
 #endif
-        Use (sql::SelectMatchingSymbols).execute(sqldb::with(pattern, flags, scope), [&](sqldb::Result row) {
+        auto &statement = Use(literal ? sql::SelectSymbolsByLiteralName : sql::SelectMatchingSymbols);
+        statement.execute(sqldb::with(pattern, flags, scope), [&](sqldb::Result row) {
             Symbol resSym;
             if (PopulateSymbolWithRank(row, resSym)) {
                 return true;
@@ -729,10 +744,10 @@ dberr_no IndexDatabase::GetMatchingSymbols(
 #ifndef NO_EXCEPTIONS
     } catch (std::exception &ex) {
         std::cerr << "GetMatchingSymbols fail due to " << ex.what() << "\n";
-        return true;
+        return 1;
     }
 #endif
-    return true;
+    return 0;
 }
 // LCOV_EXCL_STOP
 dberr_no IndexDatabase::GetReferences(const SymbolID &id, RefKind kind,
@@ -1871,7 +1886,7 @@ dberr_no IndexDatabase::PopulateReferenceCount(Symbol &sym)
         return 1;
     }
 #endif
-    return true;
+    return 0;
 }
 
 sqldb::Statement &IndexDatabase::UseSelectConfig()
