@@ -25,8 +25,8 @@ namespace {
 }
 
 namespace ark {
-std::string TypeHierarchyImpl::curFilePath = "";
-Position TypeHierarchyImpl::curPos;
+thread_local std::string TypeHierarchyImpl::curFilePath = "";
+thread_local Position TypeHierarchyImpl::curPos;
 
 bool IsInheritableDecl(const Decl &decl)
 {

@@ -11,7 +11,7 @@ cmake_minimum_required(VERSION 3.10)
 project("cjprof")
 
 set(CMAKE_CXX_STANDARD 17)
-set(CJPROF_VERSION_STR "1.3.0-alpha.16")
+set(CJPROF_VERSION_STR "1.3.0-alpha.17")
 set(CMAKE_CXX_FLAGS_RELEASE "-D_FORTIFY_SOURCE=2 -O2")
 set(STRIP_FLAG "-s")
 
@@ -77,6 +77,7 @@ include_directories(include)
 add_subdirectory(src)
 
 option(BUILD_TESTING "Build the gtest-based C++ API tests" OFF)
+option(CJPROF_SKIP_JNI "Skip building and installing the JNI bridge" OFF)
 if(BUILD_TESTING)
     enable_testing()
     add_subdirectory(tests)

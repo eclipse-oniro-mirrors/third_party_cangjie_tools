@@ -1371,8 +1371,15 @@ std::pair<CangjieFileKind, std::string> CompilerCangjieProject::GetCangjieFileKi
 
     std::string normalizeFilePath = Normalize(filePath);
     std::string dirPath = isPkg ? normalizeFilePath : GetDirPath(normalizeFilePath);
-    if (pathToFullPkgName.find(dirPath) != pathToFullPkgName.end()) {
-        return {CangjieFileKind::IN_OLD_PACKAGE, pkgInfoMap.at(pathToFullPkgName.at(dirPath))->modulePath};
+    const auto pathEntry = pathToFullPkgName.find(dirPath);
+    if (pathEntry != pathToFullPkgName.end()) {
+        const auto pkg = pkgInfoMap.find(pathEntry->second);
+        if (pkg != pkgInfoMap.end() && pkg->second) {
+            return {CangjieFileKind::IN_OLD_PACKAGE, pkg->second->modulePath};
+        }
+    }
+    if (!moduleManager) {
+        return {CangjieFileKind::MISSING, ""};
     }
     normalizeFilePath = normalizeFilePath.empty() ? "" : JoinPath(normalizeFilePath, "");
     std::string normalizedSourcePath;
@@ -1961,9 +1968,9 @@ bool CompilerCangjieProject::Compiler(const std::string &moduleUri,
     stdLibPath = stdLibPathOption;
     cangjiePath = environment.cangjiePath;
     // get compat version from initializationOptions, empty means the compiler default behavior
-    if (initializationOptions.contains(COMPAT_VERSION_OPTION())) {
-        compatVersion = initializationOptions.value(COMPAT_VERSION_OPTION(), "");
-    }
+    const auto compat = initializationOptions.find(COMPAT_VERSION_OPTION());
+    compatVersion = compat != initializationOptions.end() && compat->is_string()
+        ? compat->get<std::string>() : std::string{};
 
     // init moduleManger
     nlohmann::json multiModuleOption = nullptr;

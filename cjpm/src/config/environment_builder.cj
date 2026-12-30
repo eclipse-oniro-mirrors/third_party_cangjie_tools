@@ -208,7 +208,7 @@ public class EnvironmentBuilder {
     private static func asVar(v: String): String { "$${v}" }
 
     private static func appendValue(view: MapEntryView<String, String>, value: String): Unit {
-        if (let Some(curr) <- view.value) {
+        if (let Some(curr) <- view.value && !curr.isEmpty()) {
             if (curr.endsWith(SEPARATOR)) {
                 view.value = curr + value
             } else {
@@ -220,7 +220,7 @@ public class EnvironmentBuilder {
     }
 
     private static func prependValue(view: MapEntryView<String, String>, value: String): Unit {
-        if (let Some(curr) <- view.value) {
+        if (let Some(curr) <- view.value && !curr.isEmpty()) {
             if (curr.startsWith(SEPARATOR)) {
                 view.value = value + curr
             } else {

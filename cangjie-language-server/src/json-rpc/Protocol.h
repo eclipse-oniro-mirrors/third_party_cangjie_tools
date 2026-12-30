@@ -178,16 +178,10 @@ struct Signatures {
 
     bool operator<(const Signatures &other) const
     {
-        if (this->parameters.size() > other.parameters.size()) {
-            return false;
+        if (parameters.size() != other.parameters.size()) {
+            return parameters.size() < other.parameters.size();
         }
-        if (this->parameters.size() < other.parameters.size()) {
-            return true;
-        }
-        if (this->label > other.label) {
-            return false;
-        }
-        return true;
+        return std::tie(label, parameters) < std::tie(other.label, other.parameters);
     }
 
     Signatures(): label(""), parameters() {};
@@ -318,8 +312,8 @@ struct CodeLens {
 
     bool operator<(const CodeLens &rhs) const
     {
-        return std::tie(this->range, this->command.title, this->command.command) <
-        std::tie(rhs.range, rhs.command.title, rhs.command.command);
+        return std::tie(range, command.title, command.command, command.arguments) <
+               std::tie(rhs.range, rhs.command.title, rhs.command.command, rhs.command.arguments);
     }
 };
 
@@ -572,6 +566,7 @@ bool FromJSON(const nlohmann::json &params, DocumentLinkParams &reply);
 
 struct DocumentSymbolParams {
     TextDocumentIdentifier textDocument;
+    bool isolateSymbolChildren = false;
 };
 
 struct DocumentSymbol {
@@ -615,6 +610,7 @@ struct DocumentSymbol {
 bool FromJSON(const nlohmann::json &params, DocumentSymbolParams &dsReply);
 
 bool ToJSON(const DocumentSymbol &item, nlohmann::json &result);
+bool ToJSON(const DocumentSymbol &item, nlohmann::json &result, bool isolateSymbolChildren);
 
 struct CodeActionContext {
     std::vector<DiagnosticToken> diagnostics;
