@@ -16,7 +16,7 @@
 namespace ark {
     class CodeLensImpl {
     public:
-        static std::string curFilePath;
+        static thread_local std::string curFilePath;
 
         static void GetCodeLens(const ArkAST &ast, std::vector<CodeLens> &result);
     };

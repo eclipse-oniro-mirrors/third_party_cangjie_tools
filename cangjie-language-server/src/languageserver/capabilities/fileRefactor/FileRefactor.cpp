@@ -87,9 +87,12 @@ void FileRefactor::ChangeImport()
     auto DealImportAll = [this, &uri](const ImportSpec &importSpec) {
         if (moveDir) {
             auto importContent = importSpec.content;
-            Position changeBegin = importContent.prefixPoses[0];
-            Position changeEnd = importContent.prefixPoses[importContent.prefixPoses.size() - 1];
-            changeEnd.column += static_cast<int>(importContent.prefixPaths[importContent.prefixPoses.size() - 1].length());
+            if (importContent.prefixPoses.empty() || importContent.prefixPoses.size() != importContent.prefixPaths.size()) {
+                return;
+            }
+            Position changeBegin = importContent.prefixPoses.front();
+            Position changeEnd = importContent.prefixPoses.back();
+            changeEnd.column += static_cast<int>(importContent.prefixPaths.back().length());
             Range changeRange = {changeBegin, changeEnd};
             changeRange = TransformFromChar2IDE(changeRange);
             result.changes[uri].insert({FileRefactorChangeType::CHANGED, changeRange, newPkg});
@@ -153,12 +156,12 @@ void FileRefactor::ChangeImport()
             result.changes[uri].insert({FileRefactorChangeType::ADD, insertRange, insertContent});
             continue;
         }
-        if (importContent.prefixPoses.empty()) {
+        if (importContent.prefixPoses.empty() || importContent.prefixPoses.size() != importContent.prefixPaths.size()) {
             continue;
         }
         Position changeBegin = importContent.prefixPoses[0];
-        Position changeEnd = importContent.prefixPoses[importContent.prefixPoses.size() -1];
-        changeEnd.column += static_cast<int>(importContent.prefixPaths[importContent.prefixPoses.size() - 1].length());
+        Position changeEnd = importContent.prefixPoses.back();
+        changeEnd.column += static_cast<int>(importContent.prefixPaths.back().length());
         Range changeRange = {changeBegin, changeEnd};
         changeRange = TransformFromChar2IDE(changeRange);
         result.changes[uri].insert({FileRefactorChangeType::CHANGED, changeRange, newPkg});
@@ -323,7 +326,11 @@ std::string FileRefactor::GetImportFullPkg(const ImportContent &importContent)
         && !importContent.isDecl) {
         ss << importContent.identifier << CONSTANTS::DOT();
     }
-    return ss.str().substr(0, ss.str().size() - 1);
+    auto name = ss.str();
+    if (!name.empty()) {
+        name.pop_back();
+    }
+    return name;
 }
 
 std::string FileRefactor::GetImportFullSym(const ImportContent &importContent)
@@ -386,7 +393,7 @@ bool FileRefactor::GetDeletePosInMultiImport(std::vector<Ptr<ImportSpec>> &multi
                 deleteCount++;
             }
         }
-        if (deleteCount == multiImport->content.items.size() - 1) {
+        if (!multiImport->content.items.empty() && deleteCount == multiImport->content.items.size() - 1) {
             beginPos = multiImport->begin;
             endPos = multiImportEnd;
             RemoveDuplicateDelete(beginPos, endPos, uri);

@@ -734,6 +734,33 @@ TEST_F(ProtocolTest, ToJSON_ExecutableRange_ValidInput) {
     EXPECT_EQ(reply["range"]["end"]["character"], 20);
 }
 
+TEST_F(ProtocolTest, SignatureOrderingDistinguishesEqualArityOverloads)
+{
+    Signatures first;
+    first.label = "f";
+    first.parameters = {"a"};
+    Signatures second = first;
+    second.parameters = {"b"};
+    EXPECT_FALSE(first < first);
+    EXPECT_TRUE(first < second);
+    EXPECT_FALSE(second < first);
+    std::set<Signatures> signatures{first, second, first};
+    EXPECT_EQ(signatures.size(), 2u);
+}
+
+TEST_F(ProtocolTest, CodeLensOrderingIncludesCommandArguments)
+{
+    CodeLens first{};
+    CodeLens second{};
+    ExecutableRange target{};
+    target.functionName = "first";
+    first.command.arguments.insert(target);
+    target.functionName = "second";
+    second.command.arguments.insert(target);
+    std::set<CodeLens> lenses{first, second, first};
+    EXPECT_EQ(lenses.size(), 2u);
+}
+
 // Test case for CodeLens ToJSON
 TEST_F(ProtocolTest, ToJSON_CodeLens_ValidInput) {
     CodeLens params;
@@ -1008,6 +1035,34 @@ TEST_F(ProtocolTest, ToJSON_TextDocumentEdit_ValidInput) {
     EXPECT_EQ(reply["textDocument"]["version"], 1);
     ASSERT_EQ(reply["edits"].size(), 1u);
     EXPECT_EQ(reply["edits"][0]["newText"], "new content");
+}
+
+TEST_F(ProtocolTest, ToJSON_DocumentSymbol_IsolatesSiblingChildren)
+{
+    DocumentSymbol root{};
+    DocumentSymbol first{};
+    DocumentSymbol second{};
+    DocumentSymbol leaf{};
+    first.children.emplace_back().name = "alpha";
+    second.children.emplace_back().name = "beta";
+    root.children = {first, second, leaf};
+
+    json result;
+    json legacy;
+    ASSERT_TRUE(ToJSON(root, legacy));
+    const auto &legacyChildren = legacy.at("children");
+    ASSERT_EQ(legacyChildren.size(), root.children.size());
+    const auto accumulated = first.children.size() + second.children.size();
+    EXPECT_EQ(legacyChildren[1].at("children").size(), accumulated);
+    EXPECT_EQ(legacyChildren.back().at("children").size(), accumulated);
+    ASSERT_TRUE(ToJSON(root, result, true));
+    const auto &children = result.at("children");
+    ASSERT_EQ(children.size(), 3u);
+    ASSERT_EQ(children[0].at("children").size(), 1u);
+    EXPECT_EQ(children[0].at("children")[0].at("name"), "alpha");
+    ASSERT_EQ(children[1].at("children").size(), 1u);
+    EXPECT_EQ(children[1].at("children")[0].at("name"), "beta");
+    EXPECT_FALSE(children.back().contains("children"));
 }
 
 // Test case for DocumentSymbol ToJSON

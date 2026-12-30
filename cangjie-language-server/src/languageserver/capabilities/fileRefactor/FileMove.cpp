@@ -11,9 +11,9 @@
 #include <utility>
 
 namespace ark {
-std::unordered_map<std::string, std::unique_ptr<Cangjie::LSPCompilerInstance>> FileMove::ciMap = {};
-std::unordered_map<std::string, std::unique_ptr<ArkAST>> FileMove::astMap = {};
-std::unordered_map<std::string, std::unique_ptr<PackageInstance>> FileMove::pkgInstanceMap = {};
+thread_local std::unordered_map<std::string, std::unique_ptr<Cangjie::LSPCompilerInstance>> FileMove::ciMap = {};
+thread_local std::unordered_map<std::string, std::unique_ptr<PackageInstance>> FileMove::pkgInstanceMap = {};
+thread_local std::unordered_map<std::string, std::unique_ptr<ArkAST>> FileMove::astMap = {};
 // LCOV_EXCL_START
 void FileMove::FileMoveRefactor(const ArkAST *ast,
     FileRefactorRespParams &result,
@@ -55,6 +55,9 @@ void FileMove::FileMoveRefactor(const ArkAST *ast,
         return;
     }
     FileMove::Clear();
+    struct ClearAfterMove {
+        ~ClearAfterMove() { FileMove::Clear(); }
+    } cleanup;
 
     targetDir = target;
     if (isDir) {
@@ -440,9 +443,9 @@ std::unique_ptr<ArkAST> FileMove::CreateArkAST(LSPCompilerInstance *ci,
 }
 void FileMove::Clear()
 {
-    ciMap.clear();
-    pkgInstanceMap.clear();
     astMap.clear();
+    pkgInstanceMap.clear();
+    ciMap.clear();
     moveDirPath = "";
     targetDir = "";
 }

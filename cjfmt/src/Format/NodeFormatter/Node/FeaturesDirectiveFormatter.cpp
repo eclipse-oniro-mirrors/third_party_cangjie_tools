@@ -52,8 +52,6 @@ void FeaturesDirectiveFormatter::AddFeaturesSet(Doc& doc, const Cangjie::AST::Fe
                 doc.members.emplace_back(DocType::SOFTLINE, level + 1, "");
             }
         }
-
-        doc.members.emplace_back(DocType::SOFTLINE, level + 1, "");
     }
 
     doc.members.emplace_back(DocType::STRING, level, "}");

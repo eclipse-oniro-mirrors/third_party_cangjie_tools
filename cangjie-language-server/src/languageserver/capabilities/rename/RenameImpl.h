@@ -46,7 +46,7 @@ public:
     static void HandleGeneric(Ptr<Decl> defineDecl, const ArkAST &ast, DocumentChanges &documentChanges,
                               const std::string &newName, const std::vector<Symbol *> &syms);
 
-    static std::string curFilePath;
+    static thread_local std::string curFilePath;
 };
 } // namespace ark
 

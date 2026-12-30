@@ -21,7 +21,7 @@ using namespace Cangjie;
 using namespace Cangjie::AST;
 using namespace CONSTANTS;
 
-std::string HoverImpl::curFilePath = "";
+thread_local std::string HoverImpl::curFilePath = "";
 
 static void CollectCommentText(const CommentGroups &commentGroups, std::vector<std::string> &comments)
 {
@@ -546,6 +546,7 @@ int HoverImpl::FindHover(const ArkAST &ast, Hover &result, Cangjie::Position pos
     Logger &logger = Logger::Instance();
     logger.LogMessage(MessageType::MSG_LOG, "HoverImpl::FindHover in.");
 
+    if (!ast.file || ast.tokens.empty()) { return -1; }
     // update pos fileID
     pos.fileID = ast.fileID;
 
@@ -556,7 +557,7 @@ int HoverImpl::FindHover(const ArkAST &ast, Hover &result, Cangjie::Position pos
     // get curFilePath
     curFilePath = ast.file ? ast.file->filePath : "";
     int index = ast.GetCurTokenByPos(pos, 0, static_cast<int>(ast.tokens.size()) - 1);
-    bool incorrectIndex = !ast.packageInstance || index < 0 ||
+    bool incorrectIndex = !ast.packageInstance || index < 0 || static_cast<size_t>(index) >= ast.tokens.size() ||
                         ast.tokens[static_cast<size_t>(index)].kind == TokenKind::MAIN;
     if (incorrectIndex) {
         logger.LogMessage(MessageType::MSG_INFO, "this token does not need to hover.");
@@ -579,22 +580,38 @@ int HoverImpl::FindHover(const ArkAST &ast, Hover &result, Cangjie::Position pos
         return -1;
     }
     Token curToken = ast.tokens[index];
+    auto hoverSyms = syms;
+    std::string hoverQuery = query;
+    bool mappedMacroInput = false;
     if (auto mee = DynamicCast<MacroExpandExpr*>(syms[0]->node)) {
-        bool isInvalid = mee->invocation.leftParenPos <= curToken.Begin() &&
+        bool isInMacroInput = mee->invocation.leftParenPos <= curToken.Begin() &&
             curToken.End() <= mee->invocation.rightParenPos;
-        if (isInvalid) {
-            Trace::Wlog("no hover info in macro expand expr");
-            return -1;
+        if (isInMacroInput) {
+            auto semaPos = mee->GetMacroCallNewPos(curToken.Begin());
+            if (semaPos.IsZero()) {
+                Trace::Wlog("failed to map macro input position for hover");
+                return -1;
+            }
+            hoverQuery = "_ = (" + std::to_string(semaPos.fileID) + ", " +
+                std::to_string(semaPos.line) + ", " + std::to_string(semaPos.column) + ")";
+            hoverSyms = SearchContext(ast.packageInstance->ctx, hoverQuery);
+            if (hoverSyms.empty()) {
+                Trace::Wlog("no semantic node found for macro input hover");
+                return -1;
+            }
+            mappedMacroInput = true;
         }
     }
     // LCOV_EXCL_STOP
     bool isMarkPosition = !syms[0] || IsMarkPos(syms[0]->node, pos);
     if (isMarkPosition) { return -1; }
-    std::vector<Ptr<Decl> > decls = ast.FindRealDecl(ast, syms, query, pos, {true, false});
+    std::vector<Ptr<Decl> > decls = mappedMacroInput
+        ? ast.FindRealDecl(ast, hoverSyms, hoverQuery)
+        : ast.FindRealDecl(ast, syms, query, pos, {true, false});
     bool isDeclEmpty = decls.empty() || decls[0] == nullptr;
     Ptr<Decl> decl;
     if (isDeclEmpty) {
-        LocateDefinition4Import::getImportDecl(syms, ast, pos, decl);
+        LocateDefinition4Import::getImportDecl(hoverSyms, ast, pos, decl);
         if (!decl) {
             logger.LogMessage(MessageType::MSG_WARNING, "the decl is null.");
             return -1;
@@ -630,7 +647,8 @@ int HoverImpl::FindHover(const ArkAST &ast, Hover &result, Cangjie::Position pos
     };
     Ptr<Cangjie::AST::Node> node = syms[0]->node;
     SetRangForInterpolatedString(curToken, node, range);
-    if (curToken.Value().substr(0, 1) == "`" && curToken.Value().substr(curToken.Value().size() - 1, 1) == "`") {
+    const auto &spelling = curToken.Value();
+    if (spelling.size() >= 2 && spelling.front() == '`' && spelling.back() == '`') {
         range.start = range.start + 1;
         range.end = range.end - 1;
     }

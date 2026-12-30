@@ -65,6 +65,9 @@ void FuncParamListFormatter::AddFuncParamList(
 
     // Keep separators outside each parameter so fitting measures one complete parameter and comma.
     Doc args(DocType::FILL, level + 1, "");
+    if (funcParamList.params.front()->astKind == ASTKind::FUNC_PARAM) {
+        args.members.emplace_back(DocType::SOFTLINE, level + 1, "");
+    }
     for (auto& n : funcParamList.params) {
         args.members.emplace_back(astToFormatSource.ASTToDoc(n.get(), level + 1, funcOptions));
         if (n != funcParamList.params.back()) {
@@ -72,8 +75,7 @@ void FuncParamListFormatter::AddFuncParamList(
             Doc separator(DocType::SOFTLINE_WITH_SPACE, level + 1, "");
             separator.breakKind = BreakKind::LIST;
             args.members.emplace_back(std::move(separator));
-        }
-        if (n == funcParamList.params.back() && n->commaPos != INVALID_POSITION) {
+        } else if (funcParamList.hasVariableLenArg) {
             args.members.emplace_back(DocType::STRING, level + 1, ", ...");
         }
     }
